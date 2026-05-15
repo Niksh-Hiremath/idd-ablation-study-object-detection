@@ -1,0 +1,19 @@
+# Python
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.pyd
+.Python
+.env
+.venv
+venv/
+ENV/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model checkpoints and weights
+**/checkpoints/
+**/*.pth
+**/*.pt
+**/*.weights
