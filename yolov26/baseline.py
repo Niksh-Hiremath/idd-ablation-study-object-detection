@@ -1,9 +1,11 @@
 """
-YOLO26s Baseline Training Pipeline for IDD Detection 75K
+YOLO26s Baseline Training Pipeline for IDD Detection 95K
 =========================================================
 11 classes (pole and vehicle fallback dropped from original dataset).
+Pure baseline: ALL augmentation explicitly disabled (every YOLO param zeroed).
 """
 
+import os
 import sys
 import json
 import time
@@ -475,7 +477,7 @@ def train_yolo26s(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="YOLO26s Baseline Training on IDD 75K")
+    parser = argparse.ArgumentParser(description="YOLO26s Baseline Training on IDD 95K")
     parser.add_argument("--data", type=str, default="dataset.yaml")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch", type=int, default=16)

@@ -396,15 +396,27 @@ def compute_coco_ap(
         ap = compute_ap(recall, precision)
         ap_per_class[cls] = ap
 
-        # Per-size AP: use the already-sorted det_tp / det_fp / det_area_bin
+        # Per-size AP: include ALL detections in the PR curve, but credit a
+        # detection as TP only if it matched a GT of the correct size bin.
+        # FPs (det_area_bin=None) and TPs matched to a different-size GT are
+        # both counted as FP here — matching official COCO-style size-AP semantics.
+        # Previously this only masked TPs for each bin, making s_fp always zero
+        # and reducing AP_S/M/L to mere recall. Fixed.
         for size_cat in ["small", "medium", "large"]:
-            mask = np.array([b == size_cat for b in det_area_bin])
-            if mask.sum() > 0 and total_gt_by_size[size_cat] > 0:
-                s_tp = det_tp[mask]
-                s_fp = det_fp[mask]
-                s_recall = np.cumsum(s_tp) / total_gt_by_size[size_cat]
-                s_prec = np.cumsum(s_tp) / (np.cumsum(s_tp) + np.cumsum(s_fp) + 1e-6)
-                size_bins[size_cat].append(compute_ap(s_recall, s_prec))
+            if total_gt_by_size[size_cat] == 0:
+                continue
+            s_tp = np.array([
+                1.0 if (t == 1.0 and b == size_cat) else 0.0
+                for t, b in zip(det_tp, det_area_bin)
+            ])
+            s_fp = 1.0 - s_tp
+            if s_tp.sum() == 0:
+                # No TPs for this size bin → AP = 0; skip to avoid degenerate curve
+                size_bins[size_cat].append(0.0)
+                continue
+            s_recall = np.cumsum(s_tp) / total_gt_by_size[size_cat]
+            s_prec = np.cumsum(s_tp) / (np.cumsum(s_tp) + np.cumsum(s_fp) + 1e-6)
+            size_bins[size_cat].append(compute_ap(s_recall, s_prec))
 
     # Aggregate mAP
     mAP = np.mean(list(ap_per_class.values())) if ap_per_class else 0.0

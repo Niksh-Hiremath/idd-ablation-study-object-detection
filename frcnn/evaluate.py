@@ -149,18 +149,15 @@ def evaluate(model, dataloader, device, logger) -> dict:
         if (batch_idx + 1) % 100 == 0:
             print(f"  Eval batch {batch_idx + 1}/{len(dataloader)}")
 
-    # mAP@0.5
+    # compute_coco_ap runs with compute_multi_iou=True by default, so
+    # mAP@0.5:0.95 is computed properly (averaged across 10 IoU thresholds).
     metrics_05 = U.compute_coco_ap(
         all_predictions, all_ground_truths, iou_threshold=0.5, class_names=CLASSES
     )
-    # NOTE: proper COCO mAP@0.5:0.95 requires averaging AP over IoU thresholds
-    # [0.5, 0.55, 0.60, ..., 0.95]. This simplified version uses IoU=0.5 only.
-    # For full COCO eval, integrate pycocotools or a propercoco API.
-    metrics_50_95 = metrics_05  # placeholder — identical to mAP@0.5
 
     result = {
         "mAP@0.5": metrics_05["mAP@0.5"],
-        "mAP@0.5:0.95": metrics_05.get("mAP@0.5:0.95", metrics_05["mAP@0.5"]),
+        "mAP@0.5:0.95": metrics_05.get("mAP@0.5:0.95", 0.0),
         "AP_S": metrics_05["AP_S"],
         "AP_M": metrics_05["AP_M"],
         "AP_L": metrics_05["AP_L"],
@@ -210,7 +207,7 @@ def main():
         shuffle=False,
         num_workers=NUM_WORKERS,
         collate_fn=lambda x: tuple(zip(*x)),
-        pin_memory=True,
+        pin_memory=False,  # False: consistent with train.py; avoids ROCm issues
     )
 
     # Model

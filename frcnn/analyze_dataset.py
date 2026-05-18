@@ -16,13 +16,14 @@ import sys
 import json
 import pickle
 from collections import defaultdict, Counter
+from pathlib import Path
 import argparse
 import time
 
 import numpy as np
 
-COCO_SMALL_THRESHOLD = 32**2  # 1024 px²
-COCO_MEDIUM_THRESHOLD = 96**2  # 9216 px²
+COCO_SMALL_THRESHOLD = 32 ** 2   # 1024 px²
+COCO_MEDIUM_THRESHOLD = 96 ** 2  # 9216 px²
 
 CLASSES = [
     "autorickshaw",
@@ -154,28 +155,15 @@ def print_report(analysis_train, analysis_val):
 
         total_bboxes = len(data["bbox_sizes"])
         if total_bboxes > 0:
-            small_count = sum(
-                1 for a, _ in data["bbox_sizes"] if a < COCO_SMALL_THRESHOLD
-            )
-            medium_count = sum(
-                1
-                for a, _ in data["bbox_sizes"]
-                if COCO_SMALL_THRESHOLD <= a < COCO_MEDIUM_THRESHOLD
-            )
-            large_count = sum(
-                1 for a, _ in data["bbox_sizes"] if a >= COCO_MEDIUM_THRESHOLD
-            )
+            small_count = sum(1 for a, _ in data["bbox_sizes"] if a < COCO_SMALL_THRESHOLD)
+            medium_count = sum(1 for a, _ in data["bbox_sizes"]
+                               if COCO_SMALL_THRESHOLD <= a < COCO_MEDIUM_THRESHOLD)
+            large_count = sum(1 for a, _ in data["bbox_sizes"] if a >= COCO_MEDIUM_THRESHOLD)
 
             print(f"\n  Bounding Box Size Distribution (COCO thresholds):")
-            print(
-                f"    Small   (< 32²):  {small_count:>6d}  ({100*small_count/total_bboxes:5.2f}%)"
-            )
-            print(
-                f"    Medium  (32²–96²): {medium_count:>6d}  ({100*medium_count/total_bboxes:5.2f}%)"
-            )
-            print(
-                f"    Large   (> 96²):  {large_count:>6d}  ({100*large_count/total_bboxes:5.2f}%)"
-            )
+            print(f"    Small   (< 32²):  {small_count:>6d}  ({100*small_count/total_bboxes:5.2f}%)")
+            print(f"    Medium  (32²–96²): {medium_count:>6d}  ({100*medium_count/total_bboxes:5.2f}%)")
+            print(f"    Large   (> 96²):  {large_count:>6d}  ({100*large_count/total_bboxes:5.2f}%)")
 
 
 def main():
@@ -237,7 +225,7 @@ def main():
         eff_num = {}
         for cls in CLASSES:
             n = global_class_counts.get(cls, 0)
-            eff_num[cls] = (1 - beta**n) / (1 - beta) if n > 0 else 1.0
+            eff_num[cls] = (1 - beta ** n) / (1 - beta) if n > 0 else 1.0
 
         median_count = np.median([global_class_counts.get(cls, 0) for cls in CLASSES])
         class_weights = {}
@@ -249,9 +237,7 @@ def main():
         undersample_cap = int(cap_multiplier * median_count)
         preserve_threshold = 0.7
 
-        combined["global_class_counts"] = {
-            cls: global_class_counts.get(cls, 0) for cls in CLASSES
-        }
+        combined["global_class_counts"] = {cls: global_class_counts.get(cls, 0) for cls in CLASSES}
         combined["total_objects"] = total_objects
         combined["num_images"] = num_images
         combined["class_freq"] = class_freq
@@ -266,19 +252,12 @@ def main():
         all_bbox_sizes = analysis_train["bbox_sizes"] + analysis_val["bbox_sizes"]
         if all_bbox_sizes:
             small_total = sum(1 for a, _ in all_bbox_sizes if a < COCO_SMALL_THRESHOLD)
-            medium_total = sum(
-                1
-                for a, _ in all_bbox_sizes
-                if COCO_SMALL_THRESHOLD <= a < COCO_MEDIUM_THRESHOLD
-            )
-            large_total = sum(
-                1 for a, _ in all_bbox_sizes if a >= COCO_MEDIUM_THRESHOLD
-            )
+            medium_total = sum(1 for a, _ in all_bbox_sizes
+                               if COCO_SMALL_THRESHOLD <= a < COCO_MEDIUM_THRESHOLD)
+            large_total = sum(1 for a, _ in all_bbox_sizes if a >= COCO_MEDIUM_THRESHOLD)
             combined["bbox_size_totals"] = {
-                "small": small_total,
-                "medium": medium_total,
-                "large": large_total,
-                "total": len(all_bbox_sizes),
+                "small": small_total, "medium": medium_total,
+                "large": large_total, "total": len(all_bbox_sizes),
             }
             combined["bbox_size_pct"] = {
                 "small": 100.0 * small_total / len(all_bbox_sizes),

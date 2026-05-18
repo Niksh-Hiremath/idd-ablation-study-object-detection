@@ -1,9 +1,20 @@
 """
-YOLO26s Data Augmentation Pipeline for IDD Detection 75K
-=========================================================
+YOLO26s Data Augmentation Training Pipeline for IDD Detection 95K
+==================================================================
 11 classes (pole and vehicle fallback dropped from original dataset).
+
+Augmentation strategy: augment=False disables mosaic/mixup/copy-paste and
+flips, but HSV jitter, random erasing, scale, translate, degrees, shear and
+perspective are left at YOLO defaults (active). This gives selective augmentation
+while keeping spatial layout intact.
+
+Active YOLO defaults (approximate):
+  hsv_h=0.015, hsv_s=0.7, hsv_v=0.4
+  scale=0.5, translate=0.1, degrees=0.0
+  erasing=0.4, shear=0.0, perspective=0.0
 """
 
+import os
 import sys
 import json
 import time
@@ -33,6 +44,199 @@ CLASS_NAMES = [
     "traffic sign",
     "truck",
 ]  # 11 classes; 'pole' and 'vehicle fallback' dropped from original
+NC = len(CLASS_NAMES)
+
+# COCO area thresholds (applied in original image pixel space)
+COCO_SMALL = 32**2  # 1024 px²
+COCO_MEDIUM = 96**2  # 9216 px²
+
+
+# ---------------------------------------------------------------------------
+# AP_S / AP_M / AP_L helpers
+# ---------------------------------------------------------------------------
+
+
+def _box_iou(b1: np.ndarray, b2: np.ndarray) -> float:
+    """IoU of two xyxy boxes."""
+    ix1 = max(b1[0], b2[0])
+    iy1 = max(b1[1], b2[1])
+    ix2 = min(b1[2], b2[2])
+    iy2 = min(b1[3], b2[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    a1 = (b1[2] - b1[0]) * (b1[3] - b1[1])
+    a2 = (b2[2] - b2[0]) * (b2[3] - b2[1])
+    union = a1 + a2 - inter
+    return inter / (union + 1e-9)
+
+
+def _compute_ap(tp: np.ndarray, conf: np.ndarray, n_gt: int) -> float:
+    """AP@0.5 via 101-point COCO interpolation (standard mean over 101 recall points)."""
+    if n_gt == 0 or len(conf) == 0:
+        return 0.0
+    order = np.argsort(-conf)
+    tp = tp[order]
+    tp_cum = np.cumsum(tp)
+    fp_cum = np.cumsum(1 - tp)
+    rec = tp_cum / n_gt
+    pre = tp_cum / (tp_cum + fp_cum + 1e-9)
+    mrec = np.concatenate(([0.0], rec, [1.0]))
+    mpre = np.concatenate(([1.0], pre, [0.0]))
+    for i in range(len(mpre) - 2, -1, -1):
+        mpre[i] = max(mpre[i], mpre[i + 1])
+    x = np.linspace(0, 1, 101)
+    return float(np.mean(np.interp(x, mrec, mpre)))
+
+
+def _collect_detections(
+    model,
+    img_paths: list,
+    eval_imgsz: int,
+    iou_thresh: float = 0.5,
+    batch_size: int = 16,
+):
+    """
+    Run inference on img_paths and greedy-match predictions to GT.
+
+    Returns
+    -------
+    detections      : cls_idx → list of (conf, is_tp: bool, gt_area | None)
+    gt_areas_by_cls : cls_idx → list of all GT box areas (px²)
+    """
+    from collections import defaultdict
+
+    detections = defaultdict(list)
+    gt_areas_by_cls = defaultdict(list)
+
+    total = len(img_paths)
+    for start in range(0, total, batch_size):
+        batch = img_paths[start : start + batch_size]
+        if (start // batch_size) % 20 == 0:
+            print(f"    [{start}/{total}] running inference...")
+
+        results = model.predict(batch, verbose=False, imgsz=eval_imgsz)
+
+        for result, img_path in zip(results, batch):
+            ih, iw = result.orig_shape  # original H, W
+
+            # ── Ground truth (YOLO format: cls cx cy w h, normalised) ──
+            lbl_path = Path(img_path).with_suffix(".txt")
+            gt_boxes = []  # [cls, xyxy_px, area_px², matched_flag]
+            if lbl_path.exists():
+                for line in lbl_path.read_text().splitlines():
+                    parts = line.strip().split()
+                    if len(parts) < 5:
+                        continue
+                    c = int(parts[0])
+                    cx, cy, w, h = (
+                        float(parts[1]),
+                        float(parts[2]),
+                        float(parts[3]),
+                        float(parts[4]),
+                    )
+                    x1 = (cx - w / 2) * iw
+                    y1 = (cy - h / 2) * ih
+                    x2 = (cx + w / 2) * iw
+                    y2 = (cy + h / 2) * ih
+                    area = max(0.0, (x2 - x1) * (y2 - y1))
+                    gt_boxes.append([c, np.array([x1, y1, x2, y2]), area, False])
+                    gt_areas_by_cls[c].append(area)
+
+            # ── Predictions ──────────────────────────────────────────────
+            if result.boxes is None or len(result.boxes) == 0:
+                continue
+
+            pred_xyxy = result.boxes.xyxy.cpu().numpy()
+            pred_conf = result.boxes.conf.cpu().numpy()
+            pred_cls = result.boxes.cls.cpu().numpy().astype(int)
+
+            # Greedy matching: highest-confidence first
+            order = np.argsort(-pred_conf)
+            for idx in order:
+                pb = pred_xyxy[idx]
+                pc = int(pred_cls[idx])
+                pconf = float(pred_conf[idx])
+
+                best_iou = iou_thresh
+                best_gi = -1
+                for gi, (gc, gb, ga, used) in enumerate(gt_boxes):
+                    if gc != pc or used:
+                        continue
+                    iou_v = _box_iou(pb, gb)
+                    if iou_v > best_iou:
+                        best_iou = iou_v
+                        best_gi = gi
+
+                if best_gi >= 0:
+                    gt_boxes[best_gi][3] = True
+                    detections[pc].append((pconf, True, gt_boxes[best_gi][2]))
+                else:
+                    detections[pc].append((pconf, False, None))
+
+    return detections, gt_areas_by_cls
+
+
+def compute_size_stratified_ap(
+    model, images_file: str, eval_imgsz: int, iou_thresh: float = 0.5
+) -> dict:
+    """
+    Compute AP_S, AP_M, AP_L and overall mAP@0.5 (custom) over the image list.
+
+    All detections (TPs and FPs) are included in every size-bin's PR curve.
+    A detection is TP for a bin only if its matched GT falls in that bin.
+    Detections matched to a wrong-size GT or unmatched are counted as FP —
+    matching COCO-style size-stratified AP semantics.
+    """
+    img_paths = [
+        l.strip() for l in Path(images_file).read_text().splitlines() if l.strip()
+    ]
+    print(f"\n  Size-stratified AP on {len(img_paths)} images (imgsz={eval_imgsz})...")
+
+    t0 = time.perf_counter()
+    detections, gt_areas_by_cls = _collect_detections(
+        model, img_paths, eval_imgsz, iou_thresh
+    )
+    elapsed = time.perf_counter() - t0
+    print(f"    Inference + matching done in {elapsed:.0f}s")
+
+    BINS = {
+        "mAP@0.5_custom": (0, float("inf")),  # sanity check vs Ultralytics
+        "AP_S": (0, COCO_SMALL),
+        "AP_M": (COCO_SMALL, COCO_MEDIUM),
+        "AP_L": (COCO_MEDIUM, float("inf")),
+    }
+
+    results = {}
+    for bin_name, (min_a, max_a) in BINS.items():
+        per_class_ap = []
+        for cls_idx in range(NC):
+            all_gt_areas = gt_areas_by_cls[cls_idx]
+            dets = detections[cls_idx]
+
+            # GT count for this size bin (recall denominator)
+            n_gt = sum(1 for a in all_gt_areas if min_a <= a < max_a)
+            if n_gt == 0:
+                continue
+
+            # Build TP array over ALL detections (TP + FP):
+            # TP only if matched AND matched GT is in this size bin.
+            conf_arr = np.array([d[0] for d in dets])
+            tp_arr = np.array(
+                [
+                    (
+                        1.0
+                        if (d[1] and d[2] is not None and min_a <= d[2] < max_a)
+                        else 0.0
+                    )
+                    for d in dets
+                ]
+            )
+
+            ap = _compute_ap(tp_arr, conf_arr, n_gt)
+            per_class_ap.append(ap)
+
+        results[bin_name] = float(np.mean(per_class_ap)) if per_class_ap else 0.0
+
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +404,7 @@ def plot_losses_and_metrics(results_csv, save_dir):
     epochs = df["epoch"].values
 
     fig, axes = plt.subplots(2, 3, figsize=(18, 10))
-    fig.suptitle("YOLO26s Baseline — Training Curves", fontsize=14)
+    fig.suptitle("YOLO26s Data Augmentation — Training Curves", fontsize=14)
 
     loss_pairs = [
         ("train/box_loss", "val/box_loss", "Box Loss"),
@@ -268,11 +472,16 @@ def plot_losses_and_metrics(results_csv, save_dir):
 # ---------------------------------------------------------------------------
 
 
-def run_post_training_eval(model, data_yaml, save_dir, device, class_names):
-    """Val + test evaluation: time both, generate 12×12 CMs, save metrics summary."""
+def run_post_training_eval(model, data_yaml, save_dir, device, class_names, imgsz=640):
+    """Val + test evaluation: time both, generate 12×12 CMs, AP_S/M/L, save metrics summary."""
     save_dir = Path(save_dir)
     eval_dir = save_dir / "evaluation"
     eval_dir.mkdir(exist_ok=True)
+
+    # Derive dataset root from yaml to locate images txt files
+    with open(data_yaml) as f:
+        _ds_cfg = yaml.safe_load(f)
+    dataset_root = Path(_ds_cfg.get("path", str(Path(data_yaml).parent)))
 
     summary = {}
 
@@ -335,6 +544,17 @@ def run_post_training_eval(model, data_yaml, save_dir, device, class_names):
                     float(metrics.box.ap50[idx]), 4
                 )
 
+        # ---- Size-stratified AP (AP_S / AP_M / AP_L) ----
+        images_file = dataset_root / f"{split}_images.txt"
+        size_ap = {}
+        if images_file.exists():
+            print(f"\n  Computing AP_S/M/L for {split} split...")
+            size_ap = compute_size_stratified_ap(
+                model, str(images_file), eval_imgsz=imgsz
+            )
+        else:
+            print(f"  WARNING: {images_file} not found — skipping AP_S/M/L for {split}")
+
         # ---- Summary ----
         summary[split] = {
             "time_seconds": round(elapsed, 2),
@@ -344,6 +564,7 @@ def run_post_training_eval(model, data_yaml, save_dir, device, class_names):
             "recall": round(float(metrics.box.mr), 4),
             "per_class_AP50": per_class_ap50,
             "cm_shape": list(cm_raw.shape),
+            **{k: round(v, 4) for k, v in size_ap.items()},
         }
 
         print(f"\n  {split.upper()} RESULTS:")
@@ -352,6 +573,10 @@ def run_post_training_eval(model, data_yaml, save_dir, device, class_names):
         print(f"    mAP@50-95: {summary[split]['mAP50_95']:.4f}")
         print(f"    Precision: {summary[split]['precision']:.4f}")
         print(f"    Recall:    {summary[split]['recall']:.4f}")
+        if size_ap:
+            print(f"    AP_S:      {size_ap.get('AP_S', 0):.4f}")
+            print(f"    AP_M:      {size_ap.get('AP_M', 0):.4f}")
+            print(f"    AP_L:      {size_ap.get('AP_L', 0):.4f}")
         print(f"    CM shape:  {cm_raw.shape}  ← 12×12 (11 classes + background)")
 
     out_path = eval_dir / "eval_summary.json"
@@ -373,7 +598,7 @@ def train_yolo26s(
     batch=16,
     imgsz=640,
     device=0,
-    project="runs/yolo26s_baseline",
+    project="runs/yolo26s_augmentation",
     name=None,
     exist_ok=True,
     pretrained=True,
@@ -388,7 +613,7 @@ def train_yolo26s(
         name = f"yolo26s_bs{batch}_ep{epochs}_img{imgsz}_{timestamp}"
 
     print("=" * 60)
-    print("YOLO26S BASELINE TRAINING")
+    print("YOLO26S AUGMENTATION TRAINING")
     print("=" * 60)
 
     model_name = "yolo26s.pt"
@@ -412,7 +637,6 @@ def train_yolo26s(
         "save_period": 10,
         "val": True,
         "plots": True,
-        # Baseline: no augmentation
         "augment": False,
         "flipud": 0.0,
         "fliplr": 0.0,
@@ -421,7 +645,10 @@ def train_yolo26s(
         "copy_paste": 0.0,
     }
 
-    print("\nCRITICAL: Training with NO data augmentation (baseline mode)")
+    print(
+        "\nINFO: Training with SELECTIVE augmentation (augment=False disables mosaic/mixup/flips; "
+        "HSV jitter, erasing, scale, translate active at YOLO defaults)"
+    )
     results = model.train(**train_args)
 
     print("\n" + "=" * 60)
@@ -434,7 +661,7 @@ def train_yolo26s(
     print("\n[1/2] Extracting losses and plotting training curves...")
     plot_losses_and_metrics(save_dir / "results.csv", save_dir)
 
-    # 2. Val + test evaluation with 12×12 confusion matrices and timing
+    # 2. Val + test evaluation with 12×12 confusion matrices, AP_S/M/L, and timing
     print("\n[2/2] Running post-training evaluation (val + test)...")
     eval_summary = run_post_training_eval(
         model=model,
@@ -442,6 +669,7 @@ def train_yolo26s(
         save_dir=save_dir,
         device=device,
         class_names=CLASS_NAMES,
+        imgsz=imgsz,
     )
 
     print("\n" + "=" * 60)
@@ -466,13 +694,15 @@ def train_yolo26s(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="YOLO26s Baseline Training on IDD 75K")
+    parser = argparse.ArgumentParser(
+        description="YOLO26s Data Augmentation Training on IDD 95K"
+    )
     parser.add_argument("--data", type=str, default="dataset.yaml")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch", type=int, default=16)
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--device", type=int, default=0)
-    parser.add_argument("--project", type=str, default="runs/yolo26s_baseline")
+    parser.add_argument("--project", type=str, default="runs/yolo26s_augmentation")
     parser.add_argument("--name", type=str, default=None)
     parser.add_argument("--lr", type=float, default=0.01)
     parser.add_argument("--workers", type=int, default=8)

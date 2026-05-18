@@ -43,21 +43,22 @@ NUM_CLASSES = len(CLASSES)  # 11
 # ------------------------------------------------------------------
 # Hyperparameters — shared across all models
 # ------------------------------------------------------------------
-IMAGE_SIZE = (1920, 1080)  # dominant native resolution (variable: 1920×1080, 1280×964, 1280×720)
+IMAGE_SIZE = (
+    1920,
+    1080,
+)  # dominant native resolution (variable: 1920×1080, 1280×964, 1280×720)
 # Model internal resize — passed to fasterrcnn_resnet50_fpn(min_size, max_size)
 # 1024/1600 gives ~1600×900 from 1920×1080: good balance for small-object IDD data
 IMAGE_MIN_SIZE = 1024
 IMAGE_MAX_SIZE = 1600
-BATCH_SIZE = 32
+BATCH_SIZE = 2  # safe default for Faster R-CNN at 1024×1600 on a single GPU;
+# override via --batch-size on the command line
 NUM_WORKERS = 4
 LEARNING_RATE = 0.001
 MOMENTUM = 0.9
 WEIGHT_DECAY = 0.0005
 NUM_EPOCHS = 20
 ROI_BATCH_SIZE = 512
-RPN_ANCHOR_SIZES = (32, 64, 128, 256, 512)
-RPN_POSITIVE_OVERLAP = 0.7
-RPN_NEGATIVE_OVERLAP = 0.3
 
 # ------------------------------------------------------------------
 # Model configs — 8 ablation variants

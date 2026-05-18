@@ -27,66 +27,8 @@ from dataset import (
 )
 
 # ------------------------------------------------------------------
-# Utility
+# Transform classes
 # ------------------------------------------------------------------
-
-
-def _flip_horizontal(img: Image.Image, target: dict) -> Tuple[Image.Image, dict]:
-    """Random horizontal flip."""
-    if random.random() < 0.5:
-        img = F.hflip(img)
-        w = img.width
-        boxes = target["boxes"].clone()
-        boxes[:, [0, 2]] = w - boxes[:, [2, 0]]  # swap xmin/xmax
-        target = {**target, "boxes": boxes}
-    return img, target
-
-
-def _color_jitter(img: Image.Image, target: dict) -> Tuple[Image.Image, dict]:
-    """Random brightness, contrast, saturation, hue jitter."""
-    if random.random() < 0.5:
-        # Brightness
-        factor = random.uniform(0.8, 1.2)
-        enhancer = ImageEnhance.Brightness(img)
-        img = enhancer.enhance(factor)
-
-    if random.random() < 0.5:
-        # Contrast
-        factor = random.uniform(0.8, 1.2)
-        enhancer = ImageEnhance.Contrast(img)
-        img = enhancer.enhance(factor)
-
-    if random.random() < 0.5:
-        # Color (saturation)
-        factor = random.uniform(0.8, 1.2)
-        enhancer = ImageEnhance.Color(img)
-        img = enhancer.enhance(factor)
-
-    return img, target
-
-
-def _random_scaling(
-    img: Image.Image, target: dict, scales: tuple = (0.8, 1.0, 1.2)
-) -> Tuple[Image.Image, dict]:
-    """Random scale jitter applied to both image and boxes."""
-    if random.random() < 0.5:
-        scale = random.uniform(*scales)
-        w, h = img.size
-        new_w, new_h = int(w * scale), int(h * scale)
-
-        img = F.resize(img, (new_h, new_w))
-
-        # Scale boxes
-        boxes = target["boxes"].clone()
-        boxes *= scale
-        # Clip to image bounds
-        boxes[:, 0].clamp_(min=0, max=new_w)
-        boxes[:, 2].clamp_(min=0, max=new_w)
-        boxes[:, 1].clamp_(min=0, max=new_h)
-        boxes[:, 3].clamp_(min=0, max=new_h)
-        target = {**target, "boxes": boxes}
-
-    return img, target
 
 
 class RandomGaussianBlur:

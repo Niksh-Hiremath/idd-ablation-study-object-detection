@@ -186,7 +186,9 @@ def train_one_epoch(
 
 def compute_val_loss(model, dataloader, device):
     """Compute validation loss by running model in train mode without gradients."""
-    # Temporarily set to train mode to compute losses
+    # Temporarily set to train mode to compute losses (Faster R-CNN only returns
+    # loss_dict in training mode). Restored to train mode on exit so the training
+    # loop can continue without disruption.
     model.train()
     total_loss = 0.0
     num_batches = 0
@@ -207,7 +209,8 @@ def compute_val_loss(model, dataloader, device):
             total_loss += losses.item()
             num_batches += 1
 
-    model.eval()  # restore eval mode
+    # Restore to train mode (not eval) — caller is in the middle of training
+    model.train()
     return total_loss / max(num_batches, 1)
 
 
@@ -569,6 +572,10 @@ def main():
     logger.info(f"Total epochs: {len(timer.epoch_times)}")
 
     # Save final metrics
+    # NOTE: tracker_history is intentionally excluded here because it contains
+    # numpy arrays (confusion matrices) that are not JSON-serializable. The full
+    # history is already persisted via tracker.to_json() and tracker.to_pickle()
+    # above, so nothing is lost.
     final_metrics_path = results_dir / "final_metrics.json"
     final_metrics = {
         "best_mAP": best_mAP,
@@ -578,7 +585,6 @@ def main():
         "avg_epoch_time_s": float(np.mean(timer.epoch_times)) if timer.epoch_times else 0.0,
         "epoch_times": timer.epoch_times,
         "timer_summary": timer.summary(),
-        "tracker_history": tracker.history,
     }
     with open(final_metrics_path, "w") as f:
         json.dump(final_metrics, f, indent=2)

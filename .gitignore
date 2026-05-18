@@ -8,6 +8,7 @@
 .venv
 venv/
 ENV/
+*.local
 
 # Jupyter
 .ipynb_checkpoints/
@@ -17,3 +18,9 @@ ENV/
 **/*.pth
 **/*.pt
 **/*.weights
+**/runs/
+
+# Results
+**/results/
+**/logs/
+eda/*.json

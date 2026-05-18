@@ -74,8 +74,8 @@ def parse_args():
         "--split",
         type=str,
         default="both",
-        choices=["train", "val", "both"],
-        help="Which split(s) to evaluate (default: both)",
+        choices=["train", "val", "test", "both"],
+        help="Which split(s) to evaluate (default: both = train + val). Use 'test' for final test-set eval.",
     )
     parser.add_argument(
         "--dataset-root",
@@ -199,7 +199,10 @@ def print_metrics_summary(metrics: dict, split_name: str, eval_time: float):
     per_class = metrics.get("per_class_AP", {})
     sorted_classes = sorted(per_class.items(), key=lambda x: x[1], reverse=True)
     for rank, (cls_idx, ap_val) in enumerate(sorted_classes, 1):
-        cls_name = CLASSES[int(cls_idx)] if int(cls_idx) < len(CLASSES) else f"class_{cls_idx}"
+        # per_class_AP keys are 1-indexed (1..11); CLASSES is 0-indexed (0..10).
+        # Subtract 1 to convert: cls_idx=1 → CLASSES[0]="autorickshaw", etc.
+        zero_idx = int(cls_idx) - 1
+        cls_name = CLASSES[zero_idx] if 0 <= zero_idx < len(CLASSES) else f"class_{cls_idx}"
         print(f"  {cls_name:<20} {ap_val:>8.4f}  {rank:>6}")
 
     print(f"\n  Confusion Matrix ({len(CLASSES) + 1} x {len(CLASSES) + 1}):")
@@ -331,6 +334,8 @@ def main():
         splits_to_eval.append("train")
     if args.split in ("val", "both"):
         splits_to_eval.append("val")
+    if args.split == "test":
+        splits_to_eval.append("test")
 
     for split in splits_to_eval:
         print(f"\n{'=' * 60}")
